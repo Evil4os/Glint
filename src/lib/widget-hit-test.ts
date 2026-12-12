@@ -19,13 +19,14 @@ export function isPointInsideWidget({ x, y, width, height, scaleFactor, expanded
   if (expanded && sidebarDocked) {
     // Preserve the full rounded badge footprint as it opens into a card with
     // larger corners, including while the native window is still resizing.
-    const side = 52 * scaleFactor;
+    const side = 46 * scaleFactor;
     const radius = 14 * scaleFactor;
     const badgeTop = height - side;
-    if (x <= side && y >= badgeTop) {
-      const nearestX = Math.max(radius, Math.min(x, side - radius));
+    const fromRight = width - x;
+    if (fromRight <= side && y >= badgeTop) {
+      const nearestX = Math.max(radius, Math.min(fromRight, side - radius));
       const nearestY = Math.max(badgeTop + radius, Math.min(y, height - radius));
-      if ((x - nearestX) ** 2 + (y - nearestY) ** 2 <= radius ** 2) return true;
+      if ((fromRight - nearestX) ** 2 + (y - nearestY) ** 2 <= radius ** 2) return true;
     }
   }
 

@@ -5,16 +5,16 @@ const card = { width: 320, height: 320, scaleFactor: 1, expanded: true, sidebarD
 
 describe("widget pointer bounds", () => {
   it("keeps clicks at the original rounded square edge inside the expanded interaction area", () => {
-    expect(isPointInsideWidget({ ...card, x: 3, y: 294 })).toBe(true);
-    expect(isPointInsideWidget({ ...card, x: 26, y: 317 })).toBe(true);
+    expect(isPointInsideWidget({ ...card, x: 317, y: 297 })).toBe(true);
+    expect(isPointInsideWidget({ ...card, x: 297, y: 317 })).toBe(true);
   });
 
   it("does not immediately collapse while native resize still reports the small window", () => {
-    expect(isPointInsideWidget({ ...card, width: 52, height: 52, x: 26, y: 26 })).toBe(true);
+    expect(isPointInsideWidget({ ...card, width: 46, height: 46, x: 23, y: 23 })).toBe(true);
   });
 
   it("supports physical coordinates on Retina displays", () => {
-    expect(isPointInsideWidget({ ...card, width: 640, height: 640, scaleFactor: 2, x: 6, y: 588 })).toBe(true);
+    expect(isPointInsideWidget({ ...card, width: 640, height: 640, scaleFactor: 2, x: 634, y: 594 })).toBe(true);
   });
 
   it("still detects leaving the window and excludes unrelated transparent corners", () => {

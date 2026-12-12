@@ -52,7 +52,7 @@ describe("sidebar click-to-open flow", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /查看额度详情/ }));
     await waitFor(() => expect(screen.getByRole("main")).toHaveClass("is-expanded"));
-    expect(bridge.setWidgetExpanded).toHaveBeenCalledWith(true, "bottom-left");
+    expect(bridge.setWidgetExpanded).toHaveBeenCalledWith(true, "bottom-right");
     expect(screen.getByLabelText("5-hour quota")).toBeVisible();
     expect(screen.queryByRole("button", { name: "设置" })).not.toBeInTheDocument();
     await waitFor(() => expect(bridge.isCursorInsideWidget).toHaveBeenCalledWith(true, true));
@@ -64,11 +64,11 @@ describe("sidebar click-to-open flow", () => {
     fireEvent.click(await screen.findByRole("button", { name: /查看额度详情/ }));
     await waitFor(() => expect(screen.getByRole("main")).toHaveClass("is-expanded"));
     vi.mocked(bridge.isCursorInsideWidget).mockResolvedValue(false);
-    await waitFor(() => expect(bridge.setWidgetExpanded).toHaveBeenLastCalledWith(false, "bottom-left"));
+    await waitFor(() => expect(bridge.setWidgetExpanded).toHaveBeenLastCalledWith(false, "bottom-right"));
     vi.mocked(bridge.isCursorInsideWidget).mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: /查看额度详情/ }));
     await waitFor(() => expect(screen.getByRole("main")).toHaveClass("is-expanded"));
-    expect(bridge.setWidgetExpanded).toHaveBeenLastCalledWith(true, "bottom-left");
+    expect(bridge.setWidgetExpanded).toHaveBeenLastCalledWith(true, "bottom-right");
   });
 
   it("can reopen after the native Space transition dismisses details", async () => {

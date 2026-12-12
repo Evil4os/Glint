@@ -248,7 +248,7 @@ pub fn run() {
                 sidebar::create_halo(app.handle())?;
             }
             if let Some(window) = app.get_webview_window("widget") {
-                let _ = window.set_size(tauri::LogicalSize::new(52.0, 52.0));
+                let _ = window.set_size(tauri::LogicalSize::new(46.0, 46.0));
                 let _ = window.set_focusable(false);
                 let _ = window.set_always_on_top(true);
                 #[cfg(target_os = "macos")]

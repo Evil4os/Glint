@@ -1,4 +1,4 @@
-//! A companion window aligned to the Codex rail. This never changes Codex files
+//! A companion window aligned to the ChatGPT sidebar footer. This never changes Codex files
 //! or reads chat content. Window bounds come from WindowServer, in points;
 //! update priority comes from read-only accessibility queries or staged bundle metadata.
 
@@ -28,14 +28,15 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
-pub const COLLAPSED_SIDE: f64 = 52.0;
+pub const COLLAPSED_SIDE: f64 = 46.0;
 const EXPANDED_SIDE: f64 = 288.0;
 const COLLAPSED_HALO_PADDING: f64 = 40.0;
 const EXPANDED_HALO_PADDING: f64 = 110.0;
-// Keep the soft halo's transparent 52 pt click target on the shared center
-// and 44 pt vertical rhythm of the official controls.
-const RAIL_CENTER_X: f64 = 26.0;
-const BADGE_CENTER_FROM_BOTTOM: f64 = 114.0;
+// The 335 pt sidebar has a 46 pt account row. Its native quota ring
+// sits 34 pt from the trailing edge. Reserve the adjacent slot for Glint.
+const NATIVE_QUOTA_CENTER_X: f64 = 335.0 - 34.0;
+const BADGE_CENTER_X: f64 = NATIVE_QUOTA_CENTER_X - COLLAPSED_SIDE;
+const BADGE_CENTER_FROM_BOTTOM: f64 = 23.0;
 const SETTLE_TIME: Duration = Duration::from_millis(350);
 
 thread_local! {
@@ -116,7 +117,7 @@ fn from_window_server(bounds: CGRect, primary_screen_top: f64) -> Rect {
 
 fn collapsed_frame(host: Rect) -> Rect {
     Rect {
-        x: host.x + RAIL_CENTER_X - COLLAPSED_SIDE / 2.0,
+        x: host.x + BADGE_CENTER_X - COLLAPSED_SIDE / 2.0,
         y: host.y + BADGE_CENTER_FROM_BOTTOM - COLLAPSED_SIDE / 2.0,
         width: COLLAPSED_SIDE,
         height: COLLAPSED_SIDE,
@@ -169,7 +170,7 @@ fn halo_viewport(core: Rect, host: Rect, screen: Rect, expanded: bool) -> HaloVi
 pub fn create_halo(app: &AppHandle) -> tauri::Result<()> {
     let halo = tauri::WebviewWindowBuilder::new(app, "halo", tauri::WebviewUrl::App("index.html".into()))
         .title("Glint Halo")
-        .inner_size(132.0, 132.0)
+        .inner_size(126.0, 126.0)
         .max_inner_size(640.0, 640.0)
         .decorations(false)
         .transparent(true)
@@ -190,7 +191,7 @@ pub fn create_halo(app: &AppHandle) -> tauri::Result<()> {
             crate::log_lifecycle(&handle, "halo_renderer_ready", "presentation_events=connected");
         });
     }
-    crate::log_lifecycle(app, "halo_created", "mouse_events=ignored collapsed_canvas=132 expanded_canvas=508");
+    crate::log_lifecycle(app, "halo_created", "mouse_events=ignored collapsed_canvas=126 expanded_canvas=508");
     Ok(())
 }
 
@@ -209,8 +210,8 @@ fn dock_frame(host: Rect, screen: Rect, expanded: bool) -> Option<Rect> {
         return None;
     }
     Some(Rect {
-        x: badge
-            .x
+        // Open toward the account name, keeping the native ring to the right.
+        x: (badge.x + badge.width - EXPANDED_SIDE)
             .clamp(bounds.x, bounds.x + bounds.width - EXPANDED_SIDE),
         y: badge
             .y
@@ -482,7 +483,7 @@ fn sync(app: &AppHandle) {
         let yields_to_update = state.updates.should_yield(UpdateTarget {
             pid,
             window_id: host.id,
-            x: (host.frame.x + RAIL_CENTER_X) as f32,
+            x: (host.frame.x + BADGE_CENTER_X) as f32,
             y: (primary_top? - host.frame.y - BADGE_CENTER_FROM_BOTTOM) as f32,
         });
         hidden_reason = "reason=host_window_settling";
@@ -527,7 +528,7 @@ fn sync(app: &AppHandle) {
                     if layout.expanded {
                         "state=expanded side=288"
                     } else {
-                        "state=collapsed side=52"
+                        "state=collapsed side=46"
                     },
                 );
             }
@@ -545,7 +546,7 @@ fn sync(app: &AppHandle) {
                     crate::log_lifecycle(app, "halo_resized", if layout.expanded {
                         "canvas=508 core=288 mouse_events=ignored"
                     } else {
-                        "canvas=132 core=52 mouse_events=ignored"
+                        "canvas=126 core=46 mouse_events=ignored"
                     });
                 }
             }
@@ -570,7 +571,7 @@ fn sync(app: &AppHandle) {
             crate::log_lifecycle(
                 app,
                 "sidebar_attached",
-                "side=52 shape=soft-halo anchor=bottom-left",
+                "side=46 shape=soft-halo anchor=bottom-right",
             );
         }
         layout.visible = true;
@@ -790,20 +791,12 @@ mod tests {
     };
 
     #[test]
-    fn full_width_square_keeps_the_official_center_and_spacing() {
+    fn badge_fits_the_footer_to_the_left_of_native_quota() {
         let badge = dock_frame(HOST, SCREEN, false).unwrap();
-        assert_eq!(
-            badge,
-            Rect {
-                x: 120.0,
-                y: 138.0,
-                width: 52.0,
-                height: 52.0
-            }
-        );
-        assert_eq!(badge.x + badge.width / 2.0, HOST.x + 26.0);
-        assert_eq!(badge.y + badge.height / 2.0 - (HOST.y + 70.0), 44.0);
-        assert_eq!((badge.width, badge.height), (52.0, 52.0));
+        assert_eq!((badge.x, badge.y), (HOST.x + 232.0, HOST.y));
+        assert_eq!(badge.x + badge.width / 2.0, HOST.x + 255.0);
+        assert_eq!(badge.y + badge.height / 2.0, HOST.y + 23.0);
+        assert!(badge.x + badge.width <= HOST.x + 301.0 - 12.0);
     }
 
     #[test]
@@ -815,7 +808,7 @@ mod tests {
             height: 500.0,
         };
         let badge = dock_frame(moved, SCREEN, false).unwrap();
-        assert_eq!((badge.x, badge.y), (320.0, 208.0));
+        assert_eq!((badge.x, badge.y), (552.0, 120.0));
         assert_eq!(
             dock_frame(
                 Rect {
@@ -833,7 +826,8 @@ mod tests {
     fn expansion_and_collapse_preserve_anchor_without_covering_official_button() {
         let expanded = dock_frame(HOST, SCREEN, true).unwrap();
         let collapsed = dock_frame(HOST, SCREEN, false).unwrap();
-        assert_eq!((expanded.x, expanded.y), (collapsed.x, collapsed.y));
+        assert!(expanded.contains(collapsed));
+        assert!(expanded.x + expanded.width <= HOST.x + 289.0);
         assert_eq!((expanded.width, expanded.height), (288.0, 288.0));
     }
 
@@ -845,18 +839,18 @@ mod tests {
             assert_eq!(halo.x + halo.width / 2.0, core.x + core.width / 2.0);
             assert_eq!(halo.y + halo.height / 2.0, core.y + core.height / 2.0);
             assert!(halo.contains(core));
-            assert_eq!(halo.width, if expanded { 508.0 } else { 132.0 });
+            assert_eq!(halo.width, if expanded { 508.0 } else { 126.0 });
         }
     }
 
     #[test]
     fn halo_may_extend_past_display_edge_without_shifting_the_badge() {
-        let host = Rect { x: 0.0, ..HOST };
+        let host = Rect { x: -232.0, ..HOST };
         let core = dock_frame(host, SCREEN, false).unwrap();
         let halo = halo_frame(core, false);
-        assert_eq!(core.x + core.width / 2.0, 26.0);
+        assert_eq!(core.x + core.width / 2.0, 23.0);
         assert_eq!(halo.x, -40.0);
-        assert_eq!(halo.x + halo.width / 2.0, 26.0);
+        assert_eq!(halo.x + halo.width / 2.0, 23.0);
         assert!(SCREEN.contains(core));
     }
 
@@ -881,7 +875,7 @@ mod tests {
             ..SCREEN
         };
         let badge = dock_frame(host, secondary, false).unwrap();
-        assert_eq!((badge.x, badge.y), (-1200.0, 1288.0));
+        assert_eq!((badge.x, badge.y), (-968.0, 1200.0));
     }
 
     #[test]
@@ -895,7 +889,7 @@ mod tests {
         assert!(SCREEN.contains(card));
         assert!(near_edge.contains(card));
         assert!(dock_frame(Rect { x: 1320.0, y: 650.0, ..HOST }, SCREEN, true).is_none());
-        assert!(dock_frame(Rect { x: -100.0, ..HOST }, SCREEN, false).is_none());
+        assert!(dock_frame(Rect { x: -233.0, ..HOST }, SCREEN, false).is_none());
     }
 
     #[test]
@@ -904,10 +898,11 @@ mod tests {
         let screen = Rect { width: 1470.0, height: 956.0, ..SCREEN };
         let collapsed = dock_frame(host, screen, false).unwrap();
         let expanded = dock_frame(host, screen, true).unwrap();
-        assert_eq!((expanded.x, expanded.y), (collapsed.x, collapsed.y));
-        assert_eq!((expanded.x, expanded.y), (537.0, 88.0));
+        assert!(expanded.contains(collapsed));
+        assert!(expanded.x + expanded.width <= host.x + 289.0);
+        assert_eq!((expanded.x, expanded.y), (537.0, 0.0));
         let clip = halo_viewport(expanded, host, screen, true);
-        assert_eq!(clip, HaloViewport { padding: 110.0, left: 110.0, top: 0.0, right: 0.0, bottom: 22.0 });
+        assert_eq!(clip, HaloViewport { padding: 110.0, left: 110.0, top: 0.0, right: 0.0, bottom: 110.0 });
     }
 
     #[test]
@@ -916,7 +911,7 @@ mod tests {
         for (host, screen) in [
             (HOST, SCREEN),
             (Rect { x: 1000.0, y: 250.0, ..HOST }, SCREEN),
-            (Rect { y: -70.0, ..HOST }, SCREEN),
+            (Rect { y: 0.0, ..HOST }, SCREEN),
             (Rect { x: -700.0, y: 1100.0, ..HOST }, secondary),
             (Rect { width: 480.0, height: 360.0, ..HOST }, SCREEN),
         ] {
@@ -1061,7 +1056,7 @@ mod tests {
             let target = UpdateTarget {
                 pid: 100,
                 window_id: host.id,
-                x: (host.frame.x + RAIL_CENTER_X) as f32,
+                x: (host.frame.x + BADGE_CENTER_X) as f32,
                 y: (SCREEN.height - host.frame.y - BADGE_CENTER_FROM_BOTTOM) as f32,
             };
             assert!(!updates.should_yield(target));

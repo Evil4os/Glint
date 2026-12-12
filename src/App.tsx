@@ -6,7 +6,7 @@ import { mergeSnapshots } from "./lib/snapshots";
 import type { ProviderSnapshot, WidgetPreferences } from "./types";
 
 const WIDGET: WidgetPreferences = { sidebarDocked: true, language: "zh-CN" };
-const ANCHOR = "bottom-left" as const;
+const ANCHOR = "bottom-right" as const;
 
 export default function App() {
   const [snapshots, setSnapshots] = useState<ProviderSnapshot[]>([]);

@@ -35,7 +35,7 @@
   -webkit-font-smoothing: antialiased;
   pointer-events: none;
 }
-.quota-widget.is-docked { --badge-size: 52px; --badge-inset: 0px; --cloud-scale: .180555556; --cloud-offset: 118px; }
+.quota-widget.is-docked { --badge-size: 46px; --badge-inset: 0px; --cloud-scale: .159722222; --cloud-offset: 121px; }
 .quota-widget--top-right, .quota-widget--bottom-right { --cloud-x: var(--cloud-offset); }
 .quota-widget--bottom-left, .quota-widget--bottom-right { --cloud-y: var(--cloud-offset); }
 .quota-widget-panel { position: absolute; top: 0; left: 0; width: var(--panel-size); height: var(--panel-size); pointer-events: none; }
@@ -113,7 +113,7 @@
 }
 .quota-widget:not(.is-expanded) .quota-widget-cloud::before {
   /* Center a circular field behind the number, with faint color beyond the
-     52 pt click target. */
+     46 pt click target. */
   left: 50%;
   top: 50%;
   width: 138%;
@@ -122,7 +122,7 @@
 }
 .quota-halo-surface {
   --halo-padding: var(--native-halo-padding, 40px);
-  --halo-core-size: 52px;
+  --halo-core-size: 46px;
   position: relative;
   width: 100%;
   height: 100%;
@@ -140,7 +140,7 @@
   mask-composite: subtract, intersect;
 }
 .quota-halo-surface.is-expanded { --halo-padding: var(--native-halo-padding, 110px); --halo-core-size: 288px; }
-.quota-halo-core { position: absolute; left: var(--halo-padding); bottom: var(--halo-padding); width: 52px; height: 52px; overflow: visible; }
+.quota-halo-core { position: absolute; left: var(--halo-padding); bottom: var(--halo-padding); width: 46px; height: 46px; overflow: visible; }
 .quota-halo-core.is-expanded { width: var(--panel-size); height: var(--panel-size); }
 .quota-widget.is-expanded .quota-widget-cloud {
   transform: translate3d(0, 0, 0) scale(1);
