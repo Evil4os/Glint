@@ -10,6 +10,8 @@ mod reset_credit;
 mod update_priority;
 #[cfg(target_os = "macos")]
 mod sidebar;
+mod sidebar_width;
+mod footer;
 
 use std::{
     fs::{self, OpenOptions},

@@ -29,6 +29,10 @@ it.each([false, true])("keeps the widget's own paint visible with a ready native
     expanded, anchor: "bottom-left", onActivate: vi.fn(), onDrag: vi.fn(),
   }));
   const cloud = container.querySelector(".quota-widget-cloud");
+  const widget = getComputedStyle(container.querySelector("main"));
+  expect(widget.pointerEvents).toBe("auto");
+  expect(widget.getPropertyValue("--sidebar-paper")).toContain("#fbfbfb");
+  expect(widget.backgroundImage).toContain("radial-gradient");
   expect(getComputedStyle(cloud).visibility).toBe("visible");
   expect(container.querySelector("main").style.getPropertyValue("--quota-a")).not.toBe("");
   if (expanded) {

@@ -5,14 +5,16 @@
 use crate::update_priority::{self, UpdatePriority, UpdateTarget};
 
 use block2::RcBlock;
-use objc2::{rc::Retained, runtime::ProtocolObject, MainThreadMarker};
+use objc2::{rc::Retained, runtime::ProtocolObject, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow,
+    NSAppearanceCustomization, NSBackingStoreType, NSColor, NSWindowAnimationBehavior, NSWindowStyleMask,
+    NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSScreen, NSWindow,
     NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSRunningApplication,
     NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidDeactivateApplicationNotification,
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
+    CGEventSource, CGEventSourceStateID, CGMouseButton,
     kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
@@ -32,16 +34,88 @@ pub const COLLAPSED_SIDE: f64 = 46.0;
 const EXPANDED_SIDE: f64 = 288.0;
 const COLLAPSED_HALO_PADDING: f64 = 40.0;
 const EXPANDED_HALO_PADDING: f64 = 110.0;
-// The 335 pt sidebar has a 46 pt account row. Its native quota ring
-// sits 34 pt from the trailing edge. Reserve the adjacent slot for Glint.
-const NATIVE_QUOTA_CENTER_X: f64 = 335.0 - 34.0;
-const BADGE_CENTER_X: f64 = NATIVE_QUOTA_CENTER_X - COLLAPSED_SIDE;
+// The native usage ring is inset from the sidebar's trailing edge.
+const QUOTA_INSET: f64 = 34.0;
+fn sidebar_extent(host: Rect, width: f64) -> f64 {
+    width.min(host.width - 240.0).clamp(240.0, 520.0)
+}
+fn badge_center_x(host: Rect, width: usize) -> f64 {
+    host.x + sidebar_extent(host, width as f64) - QUOTA_INSET
+}
 const BADGE_CENTER_FROM_BOTTOM: f64 = 23.0;
 const SETTLE_TIME: Duration = Duration::from_millis(350);
 
 thread_local! {
+    static RING_COVER: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
+    static MOUSE_MONITOR: RefCell<Option<Retained<objc2::runtime::AnyObject>>> = const { RefCell::new(None) };
     // Keep the observer on the main thread, like the AppKit notification center.
     static WORKSPACE_OBSERVERS: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(Vec::new()) };
+}
+
+// Keep a fixed, mouse-accepting surface behind the WebViews. Neither WebKit
+// nor WindowServer guarantees a painted frame during a native window resize.
+fn ring_cover_frame(badge: Rect) -> Rect {
+    let side = 32.0;
+    Rect {
+        x: badge.x + (badge.width - side) / 2.0,
+        y: badge.y + (badge.height - side) / 2.0,
+        width: side,
+        height: side,
+    }
+}
+
+fn show_ring_cover(mtm: MainThreadMarker, badge: Rect, widget: &NSWindow, reorder: bool) {
+    let frame = ring_cover_frame(badge).native();
+    RING_COVER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let cover = slot.get_or_insert_with(|| {
+            // The thread-local retained owner manages this borderless window.
+            let window = unsafe {
+                let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm), frame, NSWindowStyleMask::Borderless,
+                    NSBackingStoreType::Buffered, false,
+                );
+                window.setReleasedWhenClosed(false);
+                window
+            };
+            window.setOpaque(false);
+            window.setBackgroundColor(Some(&NSColor::clearColor()));
+            window.setHasShadow(false);
+            window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            window.setMovable(false);
+            window.setIgnoresMouseEvents(false);
+            window.setLevel(NSFloatingWindowLevel);
+            window.setHidesOnDeactivate(false);
+            window.setCollectionBehavior(widget.collectionBehavior());
+            if let Some(view) = window.contentView() {
+                view.setWantsLayer(true);
+                if let Some(layer) = view.layer() {
+                    layer.setCornerRadius(frame.size.width / 2.0);
+                }
+            }
+            window
+        });
+        if cover.frame() != frame {
+            cover.setFrame_display(frame, false);
+        }
+        if reorder || !cover.isVisible() {
+            if let Some(layer) = cover.contentView().and_then(|view| view.layer()) {
+                let dark = widget.effectiveAppearance().name().to_string().contains("Dark");
+                let gray = if dark { 24.0 } else { 251.0 } / 255.0;
+                let color = NSColor::colorWithSRGBRed_green_blue_alpha(gray, gray, gray, 1.0);
+                layer.setBackgroundColor(Some(&color.CGColor()));
+            }
+            cover.orderWindow_relativeTo(NSWindowOrderingMode::Below, widget.windowNumber());
+        }
+    });
+}
+
+fn hide_ring_cover() {
+    RING_COVER.with(|slot| {
+        if let Some(cover) = slot.borrow().as_ref() {
+            if cover.isVisible() { cover.orderOut(None); }
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,9 +189,9 @@ fn from_window_server(bounds: CGRect, primary_screen_top: f64) -> Rect {
     }
 }
 
-fn collapsed_frame(host: Rect) -> Rect {
+fn collapsed_frame(host: Rect, width: usize) -> Rect {
     Rect {
-        x: host.x + BADGE_CENTER_X - COLLAPSED_SIDE / 2.0,
+        x: badge_center_x(host, width) - COLLAPSED_SIDE / 2.0,
         y: host.y + BADGE_CENTER_FROM_BOTTOM - COLLAPSED_SIDE / 2.0,
         width: COLLAPSED_SIDE,
         height: COLLAPSED_SIDE,
@@ -195,8 +269,12 @@ pub fn create_halo(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn dock_frame(host: Rect, screen: Rect, expanded: bool) -> Option<Rect> {
-    let badge = collapsed_frame(host);
+#[cfg(test)]
+fn dock_frame_at(host: Rect, screen: Rect, expanded: bool, width: usize) -> Option<Rect> {
+    dock_frame_for_badge(host, screen, expanded, collapsed_frame(host, width))
+}
+
+fn dock_frame_for_badge(host: Rect, screen: Rect, expanded: bool, badge: Rect) -> Option<Rect> {
     // Hide when the rail itself is offscreen instead of placing the badge over
     // unrelated content. Keep the expanded card inside the same display.
     if !screen.contains(badge) {
@@ -210,7 +288,7 @@ fn dock_frame(host: Rect, screen: Rect, expanded: bool) -> Option<Rect> {
         return None;
     }
     Some(Rect {
-        // Open toward the account name, keeping the native ring to the right.
+        // Expand leftward from the native ring, clamped to the host.
         x: (badge.x + badge.width - EXPANDED_SIDE)
             .clamp(bounds.x, bounds.x + bounds.width - EXPANDED_SIDE),
         y: badge
@@ -221,8 +299,75 @@ fn dock_frame(host: Rect, screen: Rect, expanded: bool) -> Option<Rect> {
     })
 }
 
+// The renderer can defer writing its preference until the drag ends.
+// Preserve the grab offset and never add a delta to a mid-drag DB value.
+struct DividerDrag {
+    host: HostWindow,
+    offset: f64,
+    width: usize,
+    released: Option<Instant>,
+}
+
+impl DividerDrag {
+    fn begin(host: HostWindow, width: usize, point: NSPoint) -> Option<Self> {
+        let frame = host.frame;
+        let edge = sidebar_extent(frame, width as f64);
+        let offset = point.x - frame.x - edge;
+        // The host uses the outer half of a 16 pt resize handle. Allow for
+        // rounding of fractional widths at either end of that hit area.
+        ((-1.0..=9.0).contains(&offset) && point.y > frame.y + 4.0
+            && point.y < frame.y + frame.height - 4.0).then_some(Self {
+            host, offset, width: edge.round() as usize, released: None,
+        })
+    }
+
+    fn sample(&mut self, host: HostWindow, saved: usize, x: f64, down: bool, now: Instant) -> Option<usize> {
+        if self.host != host { return None; }
+        if let Some(end) = self.released {
+            return (saved != self.width && now.duration_since(end) < Duration::from_millis(750))
+                .then_some(self.width);
+        }
+        if down {
+            self.width = sidebar_extent(host.frame, x - host.frame.x - self.offset).round() as usize;
+        } else {
+            self.released = Some(now);
+        }
+        Some(self.width)
+    }
+}
+
+// Clamping the panel to the host can leave the badge inside its bottom
+// edge instead of at the corner. Both WebViews need the same local anchor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BadgeInset {
+    right: f64,
+    bottom: f64,
+}
+
+impl BadgeInset {
+    fn from_frames(panel: Rect, badge: Rect) -> Self {
+        Self {
+            right: panel.x + panel.width - badge.x - badge.width,
+            bottom: badge.y - panel.y,
+        }
+    }
+
+    fn script(self) -> String {
+        format!("{{const s=document.documentElement.style;s.setProperty('--badge-right','{}px');s.setProperty('--badge-bottom','{}px');}}",
+            self.right, self.bottom)
+    }
+}
+
 #[derive(Default)]
 struct Layout {
+    generation: u64,
+    row_offset: Option<f64>,
+    check_cover: Option<Instant>,
+    badge_inset: Option<BadgeInset>,
+    mouse_down: bool,
+    live_moves: usize,
+    divider: Option<DividerDrag>,
+    rail: Option<(HostWindow, usize)>,
     expanded: bool,
     visible: bool,
     hidden_reason: Option<&'static str>,
@@ -233,6 +378,10 @@ struct Layout {
 
 impl Layout {
     fn hide(&mut self, host: Option<HostWindow>, reason: &'static str) {
+        self.divider = None;
+        self.rail = None;
+        self.mouse_down = false;
+        self.live_moves = 0;
         self.expanded = false;
         self.visible = false;
         self.hidden_reason = Some(reason);
@@ -250,6 +399,8 @@ pub struct SidebarState {
     stopped: AtomicBool,
     space_changed: AtomicBool,
     tracking: AtomicBool,
+    dragging: AtomicBool,
+    footer: Mutex<crate::footer::Footer>,
     halo_ready: AtomicBool,
     worker: Mutex<Option<std::thread::Thread>>,
     updates: UpdatePriority,
@@ -279,11 +430,11 @@ impl MotionGate {
 
     fn accepts(&mut self, host: HostWindow, mouse_down: bool, now: Instant) -> bool {
         let dragging_host = mouse_down && self.accepted.is_some_and(|last| last.id == host.id);
-        if self.accepted.is_some_and(|last| collapsed_frame(last.frame) != collapsed_frame(host.frame)) {
+        if self.accepted.is_some_and(|last| (last.frame.x, last.frame.y) != (host.frame.x, host.frame.y)) {
             self.anchor_unsettled = true;
         }
         let same_anchor = !self.anchor_unsettled && self.accepted.is_some_and(|last| {
-            collapsed_frame(last.frame) == collapsed_frame(host.frame)
+            (last.frame.x, last.frame.y) == (host.frame.x, host.frame.y)
         });
         if self.candidate != Some(host) {
             self.candidate = Some(host);
@@ -459,6 +610,7 @@ fn sync(app: &AppHandle) {
     let now = Instant::now();
     if state.halo_ready.swap(false, Ordering::Relaxed) {
         layout.halo_viewport = None;
+        layout.badge_inset = None;
     }
     if state.space_changed.swap(false, Ordering::Relaxed) {
         layout.motion.space_changed(now);
@@ -480,16 +632,66 @@ fn sync(app: &AppHandle) {
     }
     let mut hidden_reason = resolution.err().unwrap_or("reason=host_window_unavailable");
     let placement = target.and_then(|(host, pid)| {
-        let yields_to_update = state.updates.should_yield(UpdateTarget {
+        let mut footer = state.footer.lock().ok()?;
+        if layout.generation != footer.generation {
+            layout.generation = footer.generation;
+            layout.divider = None;
+            layout.rail = None;
+            layout.expanded = false;
+            layout.row_offset = None;
+            state.updates.clear();
+            let _ = app.emit_to("widget", "widget-collapsed", ());
+        }
+        let saved = match footer.width {
+            0 => crate::sidebar_width::DEFAULT_WIDTH,
+            saved => saved,
+        };
+        let down = left_pressed();
+        // Some mouse downs never reach AppKit's global monitor. Only test
+        // the first sample so a text selection crossing the edge can't latch.
+        if down && !layout.mouse_down {
+            if let Some((previous, width)) = layout.rail {
+                if previous == host {
+                    if let Some(drag) = DividerDrag::begin(host, width, NSEvent::mouseLocation()) {
+                        layout.divider = Some(drag);
+                    }
+                }
+            }
+        }
+        layout.mouse_down = down;
+        let live = layout.divider.as_mut().and_then(|drag|
+            drag.sample(host, saved, NSEvent::mouseLocation().x, down, now));
+        if live.is_none() { layout.divider = None; }
+        let dragging = down && layout.divider.as_ref().is_some_and(|d| d.released.is_none());
+        state.dragging.store(dragging, Ordering::Relaxed);
+        if !dragging && layout.live_moves > 0 {
+            crate::log_lifecycle(app, "sidebar_drag", &format!("moves_before_release={}", layout.live_moves));
+            layout.live_moves = 0;
+        }
+        let width = live.unwrap_or(saved);
+        layout.rail = Some((host, width));
+        let base = UpdateTarget {
             pid,
             window_id: host.id,
-            x: (host.frame.x + BADGE_CENTER_X) as f32,
+            x: badge_center_x(host.frame, width) as f32,
             y: (primary_top? - host.frame.y - BADGE_CENTER_FROM_BOTTOM) as f32,
+        };
+        let offset = footer.offset(base);
+        drop(footer);
+        let mut badge = collapsed_frame(host.frame, width);
+        badge.y += offset;
+        if layout.row_offset != Some(offset) {
+            layout.check_cover = Some(now + Duration::from_millis(40));
+            layout.row_offset = Some(offset);
+            crate::log_lifecycle(app, "footer_layout", &format!("offset={offset}"));
+        }
+        let yields_to_update = state.updates.should_yield(UpdateTarget {
+            y: base.y - offset as f32, ..base
         });
         hidden_reason = "reason=host_window_settling";
         if !layout
             .motion
-            .accepts(host, NSEvent::pressedMouseButtons() & 1 != 0, now)
+            .accepts(host, down, now)
         {
             return None;
         }
@@ -501,7 +703,7 @@ fn sync(app: &AppHandle) {
         let screen = screens
             .iter()
             .map(|screen| Rect::from(screen.visibleFrame()))
-            .find(|screen| screen.contains(collapsed_frame(host.frame)))?;
+            .find(|screen| screen.contains(badge))?;
         if layout.target_id != Some(host.id) {
             crate::log_lifecycle(app, "sidebar_target_changed", &format!(
                 "window_id={} previous_id={:?} frame={:?}", host.id, layout.target_id, host.frame,
@@ -511,17 +713,30 @@ fn sync(app: &AppHandle) {
             }
             layout.expanded = false;
         }
-        dock_frame(host.frame, screen, layout.expanded).map(|frame| {
-            (host.id, frame, halo_viewport(frame, host.frame, screen, layout.expanded))
-        })
+        let frame = dock_frame_for_badge(host.frame, screen, layout.expanded, badge)?;
+        let inset = layout.expanded.then(|| BadgeInset::from_frames(frame, badge));
+        Some((host.id, frame, halo_viewport(frame, host.frame, screen, layout.expanded), inset, badge))
     });
 
-    if let Some((id, frame, viewport)) = placement {
+    if let Some((id, frame, viewport, inset, badge)) = placement {
+        // Publish before resizing. CSS stops applying the inset when the
+        // native canvas shrinks, independently of React's animation clock.
+        if let Some(inset) = inset.filter(|value| layout.badge_inset != Some(*value)) {
+            let script = inset.script();
+            if window.eval(&script).is_ok()
+                && halo_window.as_ref().is_none_or(|webview| webview.eval(&script).is_ok())
+            {
+                layout.badge_inset = Some(inset);
+            }
+        }
         let target = frame.native();
+        let resizing = native.frame().size != target.size;
         if native.frame() != target {
-            let resized = native.frame().size != target.size;
             native.setFrame_display(target, false);
-            if resized {
+            if state.dragging.load(Ordering::Relaxed) && !layout.expanded {
+                layout.live_moves += 1;
+            }
+            if resizing {
                 crate::log_lifecycle(
                     app,
                     "widget_resized",
@@ -536,6 +751,25 @@ fn sync(app: &AppHandle) {
         let showing_widget = !native.isVisible();
         if showing_widget {
             native.orderFrontRegardless();
+        }
+        show_ring_cover(mtm, badge, native, showing_widget);
+        // Check routing after WindowServer has committed the new frames.
+        // Never dispatch an input event or log any screen coordinates.
+        if showing_widget || resizing {
+            layout.check_cover = Some(now + Duration::from_millis(40));
+        } else if layout.check_cover.is_some_and(|deadline| now >= deadline) {
+            layout.check_cover = None;
+            let center = NSPoint::new(badge.x + badge.width / 2.0, badge.y + badge.height / 2.0);
+            let hit = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(center, 0, mtm);
+            let behind = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                center, native.windowNumber(), mtm,
+            );
+            let guarded = RING_COVER.with(|slot| slot.borrow().as_ref()
+                .is_some_and(|cover| cover.windowNumber() == behind && !cover.ignoresMouseEvents()));
+            crate::log_lifecycle(app, "ring_cover", &format!(
+                "expanded={} widget_hit={} backing_hit={}", layout.expanded,
+                hit == native.windowNumber(), guarded,
+            ));
         }
         if let Some(halo) = halo {
             let halo_target = halo_frame(frame, layout.expanded).native();
@@ -578,6 +812,7 @@ fn sync(app: &AppHandle) {
         layout.hidden_reason = None;
         layout.target_id = Some(id);
     } else {
+        hide_ring_cover();
         if native.isVisible() {
             native.orderOut(None);
         }
@@ -601,6 +836,7 @@ fn sync(app: &AppHandle) {
         }
         // Retain motion history while hidden, otherwise every tick would restart
         // settling and the badge would never return after a Space transition.
+        state.dragging.store(false, Ordering::Relaxed);
         layout.hide(target.map(|(host, _)| host), hidden_reason);
     }
 }
@@ -646,6 +882,7 @@ pub fn apply_mode(app: &AppHandle) -> Result<(), String> {
             }
         }
         native.setLevel(NSFloatingWindowLevel);
+        native.setIgnoresMouseEvents(false);
         native.setHidesOnDeactivate(false);
         native.setPreservesContentDuringLiveResize(true);
         native.setCollectionBehavior(
@@ -679,7 +916,45 @@ fn wake_sync(app: &AppHandle) {
     }
 }
 
+fn left_pressed() -> bool {
+    CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, CGMouseButton::Left)
+}
+
 pub fn start(app: &AppHandle) {
+    let mouse_handle = app.clone();
+    let mouse = RcBlock::new(move |event: NonNull<NSEvent>| {
+        let state = mouse_handle.state::<SidebarState>();
+        if !state.tracking.load(Ordering::Relaxed) { return; }
+        // AppKit supplies a valid event for the duration of this main-thread callback.
+        let event = unsafe { event.as_ref() };
+        let Ok(mut layout) = state.layout.try_lock() else { return; };
+        if event.r#type() == NSEventType::LeftMouseDown {
+            layout.mouse_down = true;
+            if let Some((host, width)) = layout.rail {
+                if let Some(drag) = DividerDrag::begin(host, width, event.locationInWindow()) {
+                    layout.divider = Some(drag);
+                    drop(layout);
+                    wake_sync(&mouse_handle);
+                }
+            }
+            return;
+        }
+        let Some(drag) = layout.divider.as_mut() else { return; };
+        if drag.released.is_some() { return; }
+        let now = Instant::now();
+        drag.sample(drag.host, drag.width, event.locationInWindow().x, true, now);
+        if event.r#type() == NSEventType::LeftMouseUp {
+            drag.released = Some(now);
+        }
+        drop(layout);
+        wake_sync(&mouse_handle);
+    });
+    MOUSE_MONITOR.with(|slot| {
+        *slot.borrow_mut() = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp,
+            &mouse,
+        );
+    });
     let notification_handle = app.clone();
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
         if let Some(state) = notification_handle.try_state::<SidebarState>() {
@@ -715,10 +990,25 @@ pub fn start(app: &AppHandle) {
     }
     let probe_handle = app.clone();
     std::thread::spawn(move || {
+        let mut login = crate::codex::LoginLayout::default();
+        let mut widths = crate::sidebar_width::WidthReader::default();
         let mut previous_trust = None;
         loop {
             let state = probe_handle.state::<SidebarState>();
             if state.stopped.load(Ordering::Relaxed) { break; }
+            if state.tracking.load(Ordering::Relaxed) || previous_trust.is_none() {
+                let settings = widths.changed_width();
+                let switched = login.poll() || settings.is_some_and(|(_, changed)| changed);
+                let changed = state.footer.lock().is_ok_and(|mut footer|
+                    footer.update(settings.map(|(width, _)| width), login.invite, switched));
+                if switched {
+                    if let Ok(mut cache) = probe_handle.state::<crate::AppState>().snapshot_cache.lock() {
+                        *cache = None;
+                    }
+                    let _ = probe_handle.emit_to("widget", "workspace-changed", ());
+                }
+                if changed { wake_sync(&probe_handle); }
+            }
             let trusted = update_priority::is_trusted();
             if previous_trust != Some(trusted) {
                 crate::log_lifecycle(&probe_handle, "update_priority_permission", if trusted { "accessibility=granted" } else { "accessibility=optional_unavailable" });
@@ -726,6 +1016,16 @@ pub fn start(app: &AppHandle) {
             }
             let target = state.updates.requested_target();
             if let Some(target) = target {
+                if trusted && !state.dragging.load(Ordering::Relaxed) {
+                    let request = state.footer.lock().ok().and_then(|footer| footer.request());
+                    if let Some(req) = request {
+                        if let Some(row) = update_priority::invite_row(req.0) {
+                            if state.footer.lock().is_ok_and(|mut footer| footer.record(req, row)) {
+                                wake_sync(&probe_handle);
+                            }
+                        }
+                    }
+                }
                 let result = update_priority::probe(target, trusted);
                 if state.updates.record(target, result) {
                     let source = if trusted { "accessibility" } else { "sparkle_stage" };
@@ -741,6 +1041,7 @@ pub fn start(app: &AppHandle) {
         if let Ok(mut worker) = handle.state::<SidebarState>().worker.lock() {
             *worker = Some(std::thread::current());
         }
+        let mut previous_down = false;
         loop {
             let state = handle.state::<SidebarState>();
             if state.stopped.load(Ordering::Relaxed) {
@@ -750,12 +1051,38 @@ pub fn start(app: &AppHandle) {
             // At most one pending tick. No WindowServer enumeration while inactive
             // or detached, and no network requests in the positioning loop.
             let tracking = state.tracking.load(Ordering::Relaxed);
-            std::thread::park_timeout(Duration::from_millis(if tracking { 80 } else { 500 }));
+            if !tracking {
+                previous_down = false;
+                std::thread::park_timeout(Duration::from_millis(500));
+                continue;
+            }
+            // Poll only a button bit between normal 80 ms layout passes.
+            // An AppKit event can still wake the worker immediately.
+            let deadline = Instant::now() + Duration::from_millis(80);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() { break; }
+                let wait = remaining.min(Duration::from_millis(12));
+                let before = Instant::now();
+                std::thread::park_timeout(wait);
+                let down = left_pressed();
+                let changed = down != previous_down;
+                previous_down = down;
+                if changed || before.elapsed() < wait || state.dragging.load(Ordering::Relaxed)
+                    || state.stopped.load(Ordering::Relaxed) { break; }
+            }
         }
     });
 }
 
 pub fn stop(app: &AppHandle) {
+    hide_ring_cover();
+    MOUSE_MONITOR.with(|slot| {
+        if let Some(monitor) = slot.borrow_mut().take() {
+            // Remove the token returned by AppKit exactly once.
+            unsafe { NSEvent::removeMonitor(&monitor); }
+        }
+    });
     app.state::<SidebarState>()
         .stopped
         .store(true, Ordering::Relaxed);
@@ -777,6 +1104,52 @@ mod tests {
     use super::*;
     use objc2_core_foundation::{CGPoint, CGSize};
 
+    fn dock_frame(host: Rect, screen: Rect, expanded: bool) -> Option<Rect> {
+        dock_frame_at(host, screen, expanded, 335)
+    }
+
+    #[test]
+    fn outer_resize_handle_tracks_the_screenshot_width_without_covering_composer() {
+        let host = HostWindow { id: 7, frame: HOST };
+        for offset in [0., 5.5, 8., 8.5] {
+            let point = NSPoint::new(HOST.x + 354. + offset, HOST.y + 80.);
+            let mut drag = DividerDrag::begin(host, 354, point).unwrap();
+            for w in [320, 275, 240, 362, 520] {
+                let x = HOST.x + w as f64 + offset;
+                let live = drag.sample(host, 354, x, true, Instant::now()).unwrap();
+                let badge = collapsed_frame(HOST, live);
+                assert_eq!(badge.x + 23., HOST.x + w as f64 - 34.);
+                assert!(badge.x + badge.width < HOST.x + w as f64 - 10.);
+            }
+        }
+    }
+
+    #[test]
+    fn divider_keeps_grab_offset_until_persistence_catches_up() {
+        let host = HostWindow { id: 7, frame: HOST };
+        let now = Instant::now();
+        let point = |x| NSPoint::new(HOST.x + x, HOST.y + 100.0);
+        assert!(DividerDrag::begin(host, 335, point(325.0)).is_none());
+        let mut drag = DividerDrag::begin(host, 335, point(338.0)).unwrap();
+        for (x, saved, width) in [(180., 335, 240), (411., 240, 408), (600., 408, 520)] {
+            assert_eq!(drag.sample(host, saved, HOST.x + x, true, now), Some(width));
+        }
+        assert_eq!(drag.sample(host, 408, 0., false, now), Some(520));
+        assert_eq!(drag.sample(host, 520, 0., false, now), None);
+        assert_eq!(drag.sample(host, 408, 0., false, now + Duration::from_secs(1)), None);
+        assert_eq!(drag.sample(HostWindow { id: 8, ..host }, 408, 0., true, now), None);
+    }
+
+    #[test]
+    fn follows_sidebar_width_with_unchanged_host_bounds() {
+        for width in [335, 240, 290, 520, 240] {
+            let badge = dock_frame_at(HOST, SCREEN, false, width).unwrap();
+            assert_eq!(badge.x + 23.0, HOST.x + width as f64 - 34.0);
+            assert_eq!(badge.y, HOST.y);
+            assert!(dock_frame_at(HOST, SCREEN, true, width).unwrap().contains(badge));
+        }
+    }
+
     const SCREEN: Rect = Rect {
         x: 0.0,
         y: 0.0,
@@ -791,12 +1164,12 @@ mod tests {
     };
 
     #[test]
-    fn badge_fits_the_footer_to_the_left_of_native_quota() {
+    fn badge_is_centered_on_native_quota() {
         let badge = dock_frame(HOST, SCREEN, false).unwrap();
-        assert_eq!((badge.x, badge.y), (HOST.x + 232.0, HOST.y));
-        assert_eq!(badge.x + badge.width / 2.0, HOST.x + 255.0);
+        assert_eq!((badge.x, badge.y), (HOST.x + 278.0, HOST.y));
+        assert_eq!(badge.x + badge.width / 2.0, HOST.x + 301.0);
         assert_eq!(badge.y + badge.height / 2.0, HOST.y + 23.0);
-        assert!(badge.x + badge.width <= HOST.x + 301.0 - 12.0);
+        assert!(badge.x + badge.width <= HOST.x + 335.0 - 11.0);
     }
 
     #[test]
@@ -808,7 +1181,7 @@ mod tests {
             height: 500.0,
         };
         let badge = dock_frame(moved, SCREEN, false).unwrap();
-        assert_eq!((badge.x, badge.y), (552.0, 120.0));
+        assert_eq!((badge.x, badge.y), (598.0, 120.0));
         assert_eq!(
             dock_frame(
                 Rect {
@@ -823,11 +1196,54 @@ mod tests {
     }
 
     #[test]
-    fn expansion_and_collapse_preserve_anchor_without_covering_official_button() {
+    fn invitation_stays_clickable_below_the_badge_and_panel() {
+        for width in [240, 290, 520] {
+            let mut badge = collapsed_frame(HOST, width);
+            badge.y += crate::footer::INVITE_HEIGHT;
+            let invite_top = HOST.y + 44.0;
+            assert_eq!(badge.y + 23.0, HOST.y + 71.0);
+            assert!(ring_cover_frame(badge).y > invite_top);
+            for expanded in [false, true] {
+                let frame = dock_frame_for_badge(HOST, SCREEN, expanded, badge).unwrap();
+                assert!(frame.y > invite_top);
+                assert!(frame.contains(badge));
+            }
+        }
+    }
+
+    #[test]
+    fn ring_cover_stays_under_the_click_target_in_both_window_sizes() {
+        for width in [240, 260, 299, 354, 520] {
+            let badge = collapsed_frame(HOST, width);
+            let cover = ring_cover_frame(badge);
+            let cx = HOST.x + width as f64 - 34.0;
+            assert_eq!((cover.x + 16.0, cover.y + 16.0), (cx, HOST.y + 23.0));
+            for expanded in [false, true] {
+                assert!(dock_frame_at(HOST, SCREEN, expanded, width).unwrap().contains(cover));
+            }
+        }
+    }
+
+    #[test]
+    fn collapse_ends_at_the_same_screen_point_on_both_canvases() {
+        for (width, right) in [(240, 59.0), (260, 39.0), (299, 0.0), (520, 0.0)] {
+            let panel = dock_frame_at(HOST, SCREEN, true, width).unwrap();
+            let badge = collapsed_frame(HOST, width);
+            let inset = BadgeInset::from_frames(panel, badge);
+            assert_eq!(inset, BadgeInset { right, bottom: 0.0 });
+            for (canvas, padding) in [(panel, 0.0), (halo_frame(panel, true), EXPANDED_HALO_PADDING)] {
+                assert_eq!(canvas.x + canvas.width - padding - inset.right - 23.0, badge.x + 23.0);
+                assert_eq!(canvas.y + padding + inset.bottom, badge.y);
+            }
+        }
+    }
+
+    #[test]
+    fn expansion_and_collapse_preserve_native_ring_anchor() {
         let expanded = dock_frame(HOST, SCREEN, true).unwrap();
         let collapsed = dock_frame(HOST, SCREEN, false).unwrap();
         assert!(expanded.contains(collapsed));
-        assert!(expanded.x + expanded.width <= HOST.x + 289.0);
+        assert_eq!(expanded.x + expanded.width, collapsed.x + collapsed.width);
         assert_eq!((expanded.width, expanded.height), (288.0, 288.0));
     }
 
@@ -845,7 +1261,7 @@ mod tests {
 
     #[test]
     fn halo_may_extend_past_display_edge_without_shifting_the_badge() {
-        let host = Rect { x: -232.0, ..HOST };
+        let host = Rect { x: -278.0, ..HOST };
         let core = dock_frame(host, SCREEN, false).unwrap();
         let halo = halo_frame(core, false);
         assert_eq!(core.x + core.width / 2.0, 23.0);
@@ -875,7 +1291,7 @@ mod tests {
             ..SCREEN
         };
         let badge = dock_frame(host, secondary, false).unwrap();
-        assert_eq!((badge.x, badge.y), (-968.0, 1200.0));
+        assert_eq!((badge.x, badge.y), (-922.0, 1200.0));
     }
 
     #[test]
@@ -889,7 +1305,7 @@ mod tests {
         assert!(SCREEN.contains(card));
         assert!(near_edge.contains(card));
         assert!(dock_frame(Rect { x: 1320.0, y: 650.0, ..HOST }, SCREEN, true).is_none());
-        assert!(dock_frame(Rect { x: -233.0, ..HOST }, SCREEN, false).is_none());
+        assert!(dock_frame(Rect { x: -279.0, ..HOST }, SCREEN, false).is_none());
     }
 
     #[test]
@@ -899,10 +1315,10 @@ mod tests {
         let collapsed = dock_frame(host, screen, false).unwrap();
         let expanded = dock_frame(host, screen, true).unwrap();
         assert!(expanded.contains(collapsed));
-        assert!(expanded.x + expanded.width <= host.x + 289.0);
-        assert_eq!((expanded.x, expanded.y), (537.0, 0.0));
+        assert_eq!(expanded.x + expanded.width, collapsed.x + collapsed.width);
+        assert_eq!((expanded.x, expanded.y), (573.0, 0.0));
         let clip = halo_viewport(expanded, host, screen, true);
-        assert_eq!(clip, HaloViewport { padding: 110.0, left: 110.0, top: 0.0, right: 0.0, bottom: 110.0 });
+        assert_eq!(clip, HaloViewport { padding: 110.0, left: 74.0, top: 0.0, right: 0.0, bottom: 110.0 });
     }
 
     #[test]
@@ -1056,7 +1472,7 @@ mod tests {
             let target = UpdateTarget {
                 pid: 100,
                 window_id: host.id,
-                x: (host.frame.x + BADGE_CENTER_X) as f32,
+                x: badge_center_x(host.frame, 335) as f32,
                 y: (SCREEN.height - host.frame.y - BADGE_CENTER_FROM_BOTTOM) as f32,
             };
             assert!(!updates.should_yield(target));

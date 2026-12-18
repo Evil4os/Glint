@@ -45,11 +45,13 @@ export async function isCursorInsideWidget(expanded: boolean, sidebarDocked = fa
 
 export async function listenDesktopEvents(handlers: {
   onRefresh: () => void;
+  onWorkspaceChange: () => void;
   onCollapse: () => void;
 }): Promise<() => void> {
   if (!isTauri()) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
   const unlistenRefresh = await listen("refresh-requested", handlers.onRefresh);
   const unlistenCollapse = await listen("widget-collapsed", handlers.onCollapse);
-  return () => { unlistenRefresh(); unlistenCollapse(); };
+  const unlistenWorkspace = await listen("workspace-changed", handlers.onWorkspaceChange);
+  return () => { unlistenRefresh(); unlistenCollapse(); unlistenWorkspace(); };
 }

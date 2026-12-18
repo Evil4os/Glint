@@ -571,3 +571,50 @@ mod tests {
         assert_eq!(weekly.resets_at.as_deref(), Some("2026-07-19T09:13:00+00:00"));
     }
 }
+
+// The renderer may not expose accessibility elements. Use only the active
+// login's plan claim as a placement hint, never for authorization.
+#[derive(Default)]
+pub(crate) struct LoginLayout {
+    stamp: Option<std::time::SystemTime>,
+    account: Option<String>,
+    pub invite: bool,
+}
+
+impl LoginLayout {
+    pub fn poll(&mut self) -> bool {
+        let Some(stamp) = auth_path().and_then(|p| fs::metadata(p).ok()?.modified().ok()) else {
+            return false;
+        };
+        if self.stamp == Some(stamp) { return false; }
+        let Ok(auth) = load_auth() else { return false; };
+        let changed = self.account.is_some() && self.account != auth.account_id;
+        self.stamp = Some(stamp);
+        self.account = auth.account_id;
+        self.invite = invite_hint(&auth.access_token);
+        changed
+    }
+}
+
+fn invite_hint(token: &str) -> bool {
+    let Some(data) = token.split('.').nth(1)
+        .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        return false;
+    };
+    let plan = data.get("https://api.openai.com/auth")
+        .and_then(|v| v.get("chatgpt_plan_type"))
+        .or_else(|| data.get("https://api.openai.com/auth.chatgpt_plan_type"))
+        .and_then(Value::as_str);
+    matches!(plan, Some("team" | "business" | "business_prolite" | "business_usage_based" | "free_workspace"))
+}
+
+#[test]
+fn invite_hint_only_uses_matching_workspace_plans() {
+    for (plan, expected) in [("team", true), ("business", true), ("free_workspace",true), ("pro",false), ("plus",false), ("free",false)] {
+        let json = serde_json::json!({"https://api.openai.com/auth":{"chatgpt_plan_type":plan}});
+        let token = format!("test.{}.test", URL_SAFE_NO_PAD.encode(json.to_string()));
+        assert_eq!(invite_hint(&token), expected);
+    }
+    assert!(!invite_hint("missing"));
+}

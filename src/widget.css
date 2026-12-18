@@ -36,6 +36,14 @@
   pointer-events: none;
 }
 .quota-widget.is-docked { --badge-size: 46px; --badge-inset: 0px; --cloud-scale: .159722222; --cloud-offset: 121px; }
+/* Cover the 24 pt native ring behind the cloud. Only soften the margin
+   outside its footprint, leaving the number and halo paint untouched. */
+main.quota-widget.is-docked {
+  pointer-events: auto;
+  --sidebar-paper: light-dark(#fbfbfb, #181818);
+  background-image: radial-gradient(circle at right calc(23px + var(--return-x, 0px)) bottom calc(23px + var(--return-y, 0px)),
+    var(--sidebar-paper) 14px, transparent 18px);
+}
 .quota-widget--top-right, .quota-widget--bottom-right { --cloud-x: var(--cloud-offset); }
 .quota-widget--bottom-left, .quota-widget--bottom-right { --cloud-y: var(--cloud-offset); }
 .quota-widget-panel { position: absolute; top: 0; left: 0; width: var(--panel-size); height: var(--panel-size); pointer-events: none; }
@@ -57,7 +65,7 @@
 }
 /* A web backdrop filter cannot blur another native window. Concentrate the
    paper behind the data, then let it disperse across the companion canvas.
-   There is no opaque disc or clipping mask underneath the colored plume. */
+   The expanded panel has its own soft background. */
 .quota-widget-backdrop {
   position: absolute;
   left: 50%;
@@ -121,7 +129,9 @@
   filter: blur(7px);
 }
 .quota-halo-surface {
-  --halo-padding: var(--native-halo-padding, 40px);
+  --halo-padding: 40px;
+  --halo-right: var(--halo-padding);
+  --halo-bottom: var(--halo-padding);
   --halo-core-size: 46px;
   position: relative;
   width: 100%;
@@ -129,19 +139,48 @@
   overflow: hidden;
   container-type: inline-size;
   pointer-events: none;
-  clip-path: inset(var(--native-halo-top, 0px) var(--native-halo-right, 0px)
-    var(--native-halo-bottom, 0px) var(--native-halo-left, 0px));
   /* Subtract the widget's feathered mask from the halo. At the window edge,
      the widget is fully transparent and the halo carries the entire gradient. */
   mask-image: linear-gradient(black, black), var(--paint-mask);
   mask-size: 100% 100%, var(--halo-core-size) var(--halo-core-size), var(--halo-core-size) var(--halo-core-size);
-  mask-position: 0 0, left var(--halo-padding) bottom var(--halo-padding), left var(--halo-padding) bottom var(--halo-padding);
+  mask-position: 0 0, right var(--halo-right) bottom var(--halo-bottom), right var(--halo-right) bottom var(--halo-bottom);
   mask-repeat: no-repeat;
   mask-composite: subtract, intersect;
 }
-.quota-halo-surface.is-expanded { --halo-padding: var(--native-halo-padding, 110px); --halo-core-size: 288px; }
-.quota-halo-core { position: absolute; left: var(--halo-padding); bottom: var(--halo-padding); width: 46px; height: 46px; overflow: visible; }
+.quota-halo-surface.is-expanded {
+  --halo-core-size: 288px;
+  clip-path: inset(var(--native-halo-top, 0px) var(--native-halo-right, 0px)
+    var(--native-halo-bottom, 0px) var(--native-halo-left, 0px));
+}
+.quota-halo-core { position: absolute; right: var(--halo-right); bottom: var(--halo-bottom); width: 46px; height: 46px; overflow: visible; }
 .quota-halo-core.is-expanded { width: var(--panel-size); height: var(--panel-size); }
+/* React collapses 310 ms before the native windows shrink. Use the actual
+   canvas dimensions for the entire interval, including the resize frame. */
+@media (min-width: 288px) {
+  main.quota-widget.is-docked.quota-widget--bottom-right {
+    --return-x: var(--badge-right, 0px);
+    --return-y: var(--badge-bottom, 0px);
+    --cloud-x: calc(var(--cloud-offset) - var(--return-x));
+    --cloud-y: calc(var(--cloud-offset) - var(--return-y));
+  }
+  main.quota-widget.is-docked.quota-widget--bottom-right :is(.quota-widget-badge, .quota-widget-activate) {
+    right: var(--return-x);
+    bottom: var(--return-y);
+  }
+}
+@media (min-width: 508px) {
+  .quota-halo-surface { --halo-padding: 110px; }
+  .quota-halo-surface:not(.is-expanded) {
+    --halo-right: calc(var(--halo-padding) + var(--badge-right, 0px));
+    --halo-bottom: calc(var(--halo-padding) + var(--badge-bottom, 0px));
+  }
+}
+/* Only the main cloud animates back. The companion paints its outer edge
+   at the final point, without replaying the transform on a 46 pt surface. */
+.quota-halo-core:not(.is-expanded) .quota-widget-cloud { transition: none; }
+@media (max-width: 46px) {
+  main.quota-widget.is-docked .quota-widget-cloud { transition: none; }
+}
 .quota-widget.is-expanded .quota-widget-cloud {
   transform: translate3d(0, 0, 0) scale(1);
   transition-duration: 420ms;

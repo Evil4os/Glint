@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import App from "./App";
 import * as bridge from "./lib/bridge";
 
-const desktop = vi.hoisted(() => ({ collapse: null as null | (() => void) }));
+const desktop = vi.hoisted(() => ({ change: null as null | (() => void), collapse: null as null | (() => void) }));
 
 vi.mock("./lib/bridge", () => ({
   fetchSnapshots: vi.fn(), isCursorInsideWidget: vi.fn(),
@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.mocked(bridge.setWidgetExpanded).mockResolvedValue();
   vi.mocked(bridge.isCursorInsideWidget).mockResolvedValue(true);
   vi.mocked(bridge.listenDesktopEvents).mockImplementation(async (handlers) => {
+    desktop.change = handlers.onWorkspaceChange;
     desktop.collapse = handlers.onCollapse;
     return () => { desktop.collapse = null; };
   });
@@ -37,6 +38,22 @@ beforeEach(() => {
 });
 
 describe("sidebar click-to-open flow", () => {
+  it("drops the previous workspace quota even if its response arrives late", async () => {
+    let release!: (value: Awaited<ReturnType<typeof bridge.fetchSnapshots>>) => void;
+    const old = await bridge.fetchSnapshots();
+    vi.mocked(bridge.fetchSnapshots).mockResolvedValue([{ ...old[0], status: "unavailable", shortWindow: null }])
+      .mockResolvedValueOnce(old)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    render(<App />);
+    await screen.findAllByText("65");
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    act(() => desktop.change?.());
+    expect(screen.queryByText("65")).toBeNull();
+    await act(async () => release(old));
+    expect(await screen.findByText("Unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("65")).toBeNull();
+  });
+
   it("uses the cache on focus and visibility changes, while startup stays fresh", async () => {
     render(<App />);
     await screen.findByRole("button", { name: /查看额度详情/ });

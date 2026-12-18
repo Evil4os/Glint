@@ -18,6 +18,7 @@ const SPARKLE_INSTALLATION: &str = "org.sparkle-project.Sparkle/Installation";
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn AXValueGetValue(value: *const CFType, kind: u32, output: *mut std::ffi::c_void) -> u8;
     fn AXIsProcessTrusted() -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> *const CFType;
     fn AXUIElementCopyElementAtPosition(
@@ -246,9 +247,9 @@ fn is_update_progress(role: &str) -> bool {
 
 /// Runs off the AppKit thread. Hit testing is restricted to the Codex process,
 /// so our overlaid window does not hide the original control from this query.
-fn probe_accessibility(target: UpdateTarget) -> Observation {
+fn hit_element(target: UpdateTarget) -> Option<CFRetained<CFType>> {
     let Some(application) = retained(unsafe { AXUIElementCreateApplication(target.pid) }) else {
-        return Observation::Unavailable;
+        return None;
     };
     unsafe {
         AXUIElementSetMessagingTimeout(&*application, 0.08);
@@ -256,11 +257,51 @@ fn probe_accessibility(target: UpdateTarget) -> Observation {
     let mut hit = std::ptr::null();
     if unsafe { AXUIElementCopyElementAtPosition(&*application, target.x, target.y, &mut hit) } != 0
     {
-        return Observation::Unavailable;
+        return None;
     }
-    let Some(mut element) = retained(hit) else {
-        return Observation::Unavailable;
-    };
+    retained(hit)
+}
+
+// Sample the unshifted ring position, where the invite button appears.
+// Only read button geometry. No labels, account names or conversation text.
+pub fn invite_row(target: UpdateTarget) -> Option<bool> {
+    let mut element = hit_element(target)?;
+    for _ in 0..8 {
+        unsafe { AXUIElementSetMessagingTimeout(&*element, 0.06); }
+        let role = string_attribute(&element, "AXRole")?;
+        if is_button(&role) {
+            let value = attribute(&element, "AXSize")?;
+            let mut size = objc2_core_foundation::CGSize::ZERO;
+            // AXSize has kAXValueCGSizeType (2). AXValueGetValue validates the type.
+            if unsafe { AXValueGetValue(&*value, 2, std::ptr::from_mut(&mut size).cast()) } == 0 {
+                return None;
+            }
+            return footer_button(size.width, size.height);
+        }
+        if matches!(role.as_str(), "AXWindow" | "AXApplication" | "AXWebArea") { break; }
+        element = attribute(&element, "AXParent")?;
+    }
+    None
+}
+
+fn footer_button(width: f64, height: f64) -> Option<bool> {
+    if !(16.0..=48.0).contains(&height) { return None; }
+    if width >= 160.0 { Some(true) }
+    else if (16.0..=60.0).contains(&width) { Some(false) }
+    else { None }
+}
+
+#[test]
+fn distinguish_footer_actions_without_using_localized_labels() {
+    assert_eq!(footer_button(262., 32.), Some(true));
+    assert_eq!(footer_button(212., 36.), Some(true));
+    assert_eq!(footer_button(32., 32.), Some(false));
+    assert_eq!(footer_button(240., 300.), None);
+    assert_eq!(footer_button(0., 0.), None);
+}
+
+fn probe_accessibility(target: UpdateTarget) -> Observation {
+    let Some(mut element) = hit_element(target) else { return Observation::Unavailable; };
     for _ in 0..16 {
         unsafe {
             AXUIElementSetMessagingTimeout(&*element, 0.08);

@@ -17,6 +17,7 @@ export default function App() {
   const motionRequest = useRef(0);
   const nativeExpanded = useRef(false);
   const pointerInside = useRef(false);
+  const workspace = useRef(0);
   const refreshInFlight = useRef(false);
   const refreshQueued = useRef(false);
   const resetInteraction = useRef(false);
@@ -33,14 +34,17 @@ export default function App() {
       if (force) refreshQueued.current = true;
       return;
     }
+    const generation = workspace.current;
     refreshInFlight.current = true;
     try {
       const values = await fetchSnapshots(force);
+      if (generation !== workspace.current) return;
       const hasFailure = values.some((item) => item.status !== "ok");
       if (hasFailure) failures.current += 1;
       else failures.current = 0;
       setSnapshots((current) => mergeSnapshots(current, values));
     } catch {
+      if (generation !== workspace.current) return;
       failures.current += 1;
       setSnapshots((current) => current.length > 0
         ? current.map((item) => ({ ...item, status: "stale", message: "Refresh failed. Please try again later." }))
@@ -64,6 +68,14 @@ export default function App() {
     let cleanup: () => void = () => {};
     void listenDesktopEvents({
       onRefresh: () => void refresh(true),
+      onWorkspaceChange: () => {
+        workspace.current += 1;
+        failures.current = 0;
+        resetInteraction.current = false;
+        setSnapshots([]);
+        setOperationError(null);
+        void refresh(true);
+      },
       onCollapse: () => {
         motionRequest.current += 1;
         nativeExpanded.current = false;
