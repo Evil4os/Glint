@@ -40,7 +40,8 @@
    outside its footprint, leaving the number and halo paint untouched. */
 main.quota-widget.is-docked {
   pointer-events: auto;
-  --sidebar-paper: light-dark(#fbfbfb, #181818);
+  /* Match the native ring cover in sidebar.rs throughout the fade. */
+  --sidebar-paper: light-dark(#f5f5f5, #181818);
   background-image: radial-gradient(circle at right calc(23px + var(--return-x, 0px)) bottom calc(23px + var(--return-y, 0px)),
     var(--sidebar-paper) 14px, transparent 18px);
 }
@@ -124,8 +125,8 @@ main.quota-widget.is-docked {
      46 pt click target. */
   left: 50%;
   top: 50%;
-  width: 138%;
-  height: 138%;
+  width: 146%;
+  height: 146%;
   filter: blur(7px);
 }
 .quota-halo-surface {

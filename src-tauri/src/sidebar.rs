@@ -101,7 +101,9 @@ fn show_ring_cover(mtm: MainThreadMarker, badge: Rect, widget: &NSWindow, reorde
         if reorder || !cover.isVisible() {
             if let Some(layer) = cover.contentView().and_then(|view| view.layer()) {
                 let dark = widget.effectiveAppearance().name().to_string().contains("Dark");
-                let gray = if dark { 24.0 } else { 251.0 } / 255.0;
+                // Match the sidebar beneath the translucent halo. A brighter
+                // backing exposes the 32 pt cover as a white rim.
+                let gray = if dark { 24.0 } else { 245.0 } / 255.0;
                 let color = NSColor::colorWithSRGBRed_green_blue_alpha(gray, gray, gray, 1.0);
                 layer.setBackgroundColor(Some(&color.CGColor()));
             }

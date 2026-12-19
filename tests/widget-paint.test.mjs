@@ -31,7 +31,7 @@ it.each([false, true])("keeps the widget's own paint visible with a ready native
   const cloud = container.querySelector(".quota-widget-cloud");
   const widget = getComputedStyle(container.querySelector("main"));
   expect(widget.pointerEvents).toBe("auto");
-  expect(widget.getPropertyValue("--sidebar-paper")).toContain("#fbfbfb");
+  expect(widget.getPropertyValue("--sidebar-paper")).toBe("light-dark(#f5f5f5, #181818)");
   expect(widget.backgroundImage).toContain("radial-gradient");
   expect(getComputedStyle(cloud).visibility).toBe("visible");
   expect(container.querySelector("main").style.getPropertyValue("--quota-a")).not.toBe("");
